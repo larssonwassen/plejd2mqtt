@@ -4,7 +4,7 @@ const xor = require('buffer-xor');
 const _ = require('lodash');
 const EventEmitter = require('events');
 
-let debug = 'console';
+let debug = process.env.PLEJD_DEBUG ? 'console' : '';
 
 const getLogger = () => {
   const consoleLogger = msg => console.log('plejd-ble', msg);
@@ -29,6 +29,11 @@ const BLE_CMD_DIM_CHANGE = '00c8';
 const BLE_CMD_DIM2_CHANGE = '0098';
 const BLE_CMD_STATE_CHANGE = '0097';
 const BLE_CMD_SCENE_TRIG = '0021';
+
+const MAX_WRITE_RETRIES = 3;
+const WRITE_RETRY_DELAY_MS = 1000;
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const BLUEZ_SERVICE_NAME = 'org.bluez';
 const DBUS_OM_INTERFACE = 'org.freedesktop.DBus.ObjectManager';
@@ -78,8 +83,23 @@ class PlejdService extends EventEmitter {
       this.objectManager.removeAllListeners();
     }
 
+    if (this.characteristics.lastDataProperties) {
+      this.characteristics.lastDataProperties.removeAllListeners('PropertiesChanged');
+    }
+
+    if (this.characteristics.lastData) {
+      try {
+        await this.characteristics.lastData.StopNotify();
+      } catch (err) {
+        // Not subscribed (or the device is already gone); nothing to undo.
+      }
+    }
+
     this.connectedDevice = null;
     this.bleDevices = [];
+    // Stale commands from before the reconnect would be replayed against a
+    // freshly connected mesh, so drop them.
+    this.writeQueue = [];
     this.characteristics = {
       data: null,
       lastData: null,
@@ -291,30 +311,30 @@ class PlejdService extends EventEmitter {
     this.characteristics.lastData.StartNotify();
   }
 
-  async write(data, retry = true) {
+  async write(data, retries = MAX_WRITE_RETRIES) {
     if (!this.plejdService || !this.characteristics.data) {
       return;
     }
 
     try {
-      console.log('plejd-ble: sending ' + data.length + ' byte(s) of data to Plejd');
+      logger('sending ' + data.length + ' byte(s) of data to Plejd');
       const encryptedData = this._encryptDecrypt(this.cryptoKey, this.plejdService.addr, data);
       await this.characteristics.data.WriteValue([...encryptedData], {});
     } catch (err) {
-      if (err.message === 'In Progress') {
-        setTimeout(() => this.write(data, retry), 1000);
+      if (retries <= 0) {
+        console.log('plejd-ble: write failed, giving up: ' + err);
         return;
       }
 
-      console.log('plejd-ble: write failed ' + err);
-      setTimeout(async () => {
-        await this.init();
+      if (err.message === 'In Progress') {
+        await delay(WRITE_RETRY_DELAY_MS);
+        return this.write(data, retries - 1);
+      }
 
-        if (retry) {
-          logger('reconnected and retrying to write');
-          await this.write(data, false);
-        }
-      }, this.connectionTimeout * 1000);
+      console.log('plejd-ble: write failed, reconnecting: ' + err);
+      await delay(this.connectionTimeout * 1000);
+      await this.init();
+      return this.write(data, retries - 1);
     }
   }
 
@@ -374,7 +394,7 @@ class PlejdService extends EventEmitter {
   async runWriteQueue() {
     while (this.writeQueue.length > 0) {
       const data = this.writeQueue.pop();
-      await this.write(data, true);
+      await this.write(data);
     }
 
     this.writeQueueRef = setTimeout(() => this.runWriteQueue(), this.writeQueueWaitTime);
@@ -433,6 +453,12 @@ class PlejdService extends EventEmitter {
 
   async onDeviceConnected(device) {
     console.log('onDeviceConnected()');
+
+    if (!device) {
+      console.log('plejd-ble: warning: no device was connected, will retry.');
+      this.emit('connectFailed');
+      return;
+    }
 
     const objects = await this.objectManager.GetManagedObjects();
     const paths = Object.keys(objects);

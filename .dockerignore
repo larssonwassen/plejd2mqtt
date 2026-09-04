@@ -1,0 +1,8 @@
+.git
+.gitignore
+node_modules
+npm-debug.log*
+site.json
+*.log
+LICENSE.md
+README.md

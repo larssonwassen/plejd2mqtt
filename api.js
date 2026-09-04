@@ -3,14 +3,18 @@ const EventEmitter = require('events');
 const _ = require('lodash');
 const fs = require('fs')
 
-API_APP_ID = 'zHtVqXt8k4yFyk2QGmgp48D9xZr2G94xWYnF4dak';
-API_BASE_URL = 'https://cloud.plejd.com/parse/';
-API_LOGIN_URL = 'login';
-API_SITE_LIST_URL = 'functions/getSiteList';
-API_SITE_DETAILS_URL = 'functions/getSiteById';
+const API_APP_ID = 'zHtVqXt8k4yFyk2QGmgp48D9xZr2G94xWYnF4dak';
+const API_BASE_URL = 'https://cloud.plejd.com/parse/';
+const API_LOGIN_URL = 'login';
+const API_SITE_LIST_URL = 'functions/getSiteList';
+const API_SITE_DETAILS_URL = 'functions/getSiteById';
+
+// Dumping the site payload writes the mesh crypto key to disk in plaintext, so
+// it is opt-in via env var rather than tied to the (default-on) debug logging.
+const SITE_DUMP_PATH = process.env.PLEJD_SITE_DUMP_PATH || '';
 
 // #region logging
-let debug = 'console';
+let debug = process.env.PLEJD_DEBUG ? 'console' : '';
 
 const getLogger = () => {
   const consoleLogger = msg => console.log('plejd-api', msg);
@@ -24,10 +28,9 @@ const logger = getLogger();
 // #endregion
 
 class PlejdApi extends EventEmitter {
-  constructor(siteName, username, password, includeRoomsAsLights) {
+  constructor(siteName, username, password) {
     super();
 
-    this.includeRoomsAsLights = includeRoomsAsLights;
     this.siteName = siteName;
     this.username = username;
     this.password = password;
@@ -73,20 +76,22 @@ class PlejdApi extends EventEmitter {
 
           if (!self.sessionToken) {
             console.log('plejd-api: error: no session token received');
-            reject('no session token received.');
+            reject(new Error('no session token received.'));
+            return;
           }
 
           resolve();
         })
         .catch((error) => {
-          if (error.response.status === 400) {
-            console.log('error: server returned status 400. probably invalid credentials, please verify.');
+          const status = error.response?.status;
+          if (status === 400 || status === 401 || status === 404) {
+            console.log(`plejd-api: error: server returned status ${status}. probably invalid credentials, please verify.`);
           }
           else {
-            console.log('error: unable to retrieve session token response: ' + error);
+            console.log('plejd-api: error: unable to retrieve session token response: ' + error);
           }
 
-          reject('unable to retrieve session token response: ' + error);
+          reject(new Error('unable to retrieve session token response: ' + error));
         });
     });
   }
@@ -114,7 +119,7 @@ class PlejdApi extends EventEmitter {
 
           if (!site) {
             console.log('plejd-api: error: failed to find a site named ' + self.siteName);
-            reject('failed to find a site named ' + self.siteName);
+            reject(new Error('failed to find a site named ' + self.siteName));
             return;
           }
 
@@ -122,7 +127,7 @@ class PlejdApi extends EventEmitter {
         })
         .catch((error) => {
           console.log('plejd-api: error: unable to retrieve list of sites. error: ' + error);
-          return reject('plejd-api: unable to retrieve list of sites. error: ' + error);
+          return reject(new Error('plejd-api: unable to retrieve list of sites. error: ' + error));
         });
     });
   }
@@ -149,7 +154,7 @@ class PlejdApi extends EventEmitter {
           if (response.data.result.length === 0) {
             const msg = 'no site with ID ' + siteId + ' was found.';
             console.log('plejd-api: error: ' + msg);
-            reject(msg);
+            reject(new Error(msg));
             return;
           }
 
@@ -160,7 +165,7 @@ class PlejdApi extends EventEmitter {
         })
         .catch((error) => {
           console.log('plejd-api: error: unable to retrieve the crypto key. error: ' + error);
-          return reject('plejd-api: unable to retrieve the crypto key. error: ' + error);
+          return reject(new Error('plejd-api: unable to retrieve the crypto key. error: ' + error));
         });
     });
   }
@@ -168,9 +173,10 @@ class PlejdApi extends EventEmitter {
   getDevices() {
     let devices = [];
 
-    // Just log the devices if debug logging enabled
-    if (debug) {
-      fs.writeFileSync('/plejd/site.json', JSON.stringify(this.site))
+    // Contains plejdMesh.cryptoKey, so only written when explicitly requested.
+    if (SITE_DUMP_PATH) {
+      console.log('plejd-api: warning: writing site payload (includes the mesh crypto key) to ' + SITE_DUMP_PATH);
+      fs.writeFileSync(SITE_DUMP_PATH, JSON.stringify(this.site));
     }
 
     const roomDevices = {};

@@ -105,3 +105,5 @@ dist
 
 # TernJS port file
 .tern-port
+# Runtime dump of the Plejd site payload (contains the mesh crypto key)
+site.json

@@ -1,16 +1,29 @@
 const api = require('./api');
 const mqtt = require('./mqtt');
-const fs = require('fs');
 const PlejdService = require('./ble.bluez');
 const SceneManager = require('./scene.manager');
 
-const version = "0.4.7";
+const version = "0.5.0";
+
+// Environment variables always arrive as strings, so "false" and "0" are both
+// truthy. Parse them explicitly rather than relying on JS coercion.
+const envInt = (name, fallback) => {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isNaN(parsed)) {
+    console.log(`warning: ${name}="${raw}" is not a number, using ${fallback}`);
+    return fallback;
+  }
+  return parsed;
+};
+
+const SHUTDOWN_GRACE_MS = 2000;
 
 async function main() {
   console.log('starting Plejd add-on v. ' + version);
-
-  // const rawData = fs.readFileSync('/data/plejd.json');
-  // const config = JSON.parse(rawData);
 
   const config = {
     site: process.env.PLEJD_SITE || "Default Site",
@@ -19,117 +32,135 @@ async function main() {
     mqttBroker: process.env.MQTT_BROKER || "mqtt://localhost",
     mqttUsername: process.env.MQTT_USERNAME || "",
     mqttPassword: process.env.MQTT_PASSWORD || "",
-    includeRoomsAsLights: process.env.PLEJD_INCLUDE_ROOMS_AS_LIGHTS || false,
-    connectionTimeout: process.env.BLUETOOTH_TIMEOUT || 2,
-    writeQueueWaitTime: process.env.BLUETOOTH_WAIT || 400,
-  }
-
-  if (!config.connectionTimeout) {
-    config.connectionTimeout = 2;
-  }
+    connectionTimeout: envInt('BLUETOOTH_TIMEOUT', 2),
+    writeQueueWaitTime: envInt('BLUETOOTH_WAIT', 400),
+  };
 
   const plejdApi = new api.PlejdApi(config.site, config.username, config.password);
   const client = new mqtt.MqttClient(config.mqttBroker, config.mqttUsername, config.mqttPassword);
 
+  let shuttingDown = false;
   ['SIGINT', 'SIGHUP', 'SIGTERM'].forEach(signal => {
     process.on(signal, () => {
+      if (shuttingDown) {
+        return;
+      }
+      shuttingDown = true;
       console.log(`Received ${signal}. Cleaning up.`);
-      client.disconnect(() => process.exit(0));
+
+      // Never let a wedged broker connection hold the process open; docker
+      // would SIGKILL us after its grace period anyway.
+      const force = setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS);
+      force.unref();
+
+      try {
+        client.disconnect(() => process.exit(0));
+      } catch (err) {
+        console.log('error during shutdown: ' + err);
+        process.exit(0);
+      }
     });
   });
 
-  plejdApi.login().then(() => {
-    // load all sites and find the one that we want (from config)
-    plejdApi.getSites().then((site) => {
-      // load the site and retrieve the crypto key
-      plejdApi.getSite(site.site.siteId).then((cryptoKey) => {
-        // parse all devices from the API
-        const devices = plejdApi.getDevices();
+  await plejdApi.login();
+  const site = await plejdApi.getSites();
+  const cryptoKey = await plejdApi.getSite(site.site.siteId);
+  const devices = plejdApi.getDevices();
 
-        client.on('connected', () => {
-          console.log('plejd-mqtt: connected to mqtt.');
-          client.discover(devices);
-        });
+  client.on('connected', () => {
+    console.log('plejd-mqtt: connected to mqtt.');
+    client.discover(devices);
+  });
 
-        client.init();
+  client.init();
 
-        // init the BLE interface
-        const sceneManager = new SceneManager(plejdApi.site, devices);
-        const plejd = new PlejdService(cryptoKey, devices, sceneManager, config.connectionTimeout, config.writeQueueWaitTime, true);
-        plejd.on('connectFailed', () => {
-          console.log('plejd-ble: were unable to connect, will retry connection in 10 seconds.');
-          setTimeout(() => {
-            plejd.init();
-          }, 10000);
-        });
+  // init the BLE interface
+  const sceneManager = new SceneManager(plejdApi.site, devices);
+  const plejd = new PlejdService(cryptoKey, devices, sceneManager, config.connectionTimeout, config.writeQueueWaitTime, true);
 
-        plejd.init();
+  plejd.on('connectFailed', () => {
+    console.log('plejd-ble: were unable to connect, will retry connection in 10 seconds.');
+    setTimeout(() => {
+      plejd.init();
+    }, 10000);
+  });
 
-        plejd.on('authenticated', () => {
-          console.log('plejd: connected via bluetooth.');
-        });
+  plejd.init();
 
-        // subscribe to changes from Plejd
-        plejd.on('stateChanged', (deviceId, command) => {
-          client.updateState(deviceId, command, true);
-        });
+  plejd.on('authenticated', () => {
+    console.log('plejd: connected via bluetooth.');
+  });
 
-        plejd.on('sceneTriggered', (deviceId, scene) => {
-          client.sceneTriggered(scene);
-        });
+  // subscribe to changes from Plejd
+  plejd.on('stateChanged', (deviceId, command) => {
+    client.updateState(deviceId, command, true);
+  });
 
-        // subscribe to changes from HA
-        client.on('stateChanged', (device, command) => {
-          const deviceId = device.id;
+  plejd.on('sceneTriggered', (deviceId, scene) => {
+    client.sceneTriggered(scene);
+  });
 
-          console.log(`stateChanged: ${JSON.stringify({ command, device })}`)
+  // subscribe to changes from HA
+  client.on('stateChanged', (device, command) => {
+    if (!device) {
+      return;
+    }
+    const deviceId = device.id;
 
-          if (device.type == 'scene') {
-            // we're triggering a scene, lets do that and jump out.
-            // since scenes aren't "real" devices.
-            plejd.triggerScene(device.id);
-            return;
-          }
+    if (device.type == 'scene') {
+      // we're triggering a scene, lets do that and jump out.
+      // since scenes aren't "real" devices.
+      plejd.triggerScene(device.id);
+      return;
+    }
 
-          let state = 'OFF';
-          let commandObj = {};
+    let state = 'OFF';
+    let commandObj = {};
 
-          if (typeof command === 'string') {
-            // switch command
-            state = command;
-            commandObj = {
-              state: state
-            };
+    if (typeof command === 'string') {
+      // switch command
+      state = command;
+      commandObj = {
+        state: state
+      };
+    } else {
+      state = command.state;
+      commandObj = command;
+    }
 
-            // since the switch doesn't get any updates on whether it's on or not,
-            // we fake this by directly send the updateState back to HA in order for
-            // it to change state.
-            // client.updateState(deviceId, { state: state === 'ON' ? 1 : 0 }, false);
-          } else {
-            state = command.state;
-            commandObj = command;
-          }
+    if (state === 'ON') {
+      plejd.turnOn(deviceId, commandObj);
+    } else {
+      plejd.turnOff(deviceId, commandObj);
+    }
+  });
 
-          if (state === 'ON') {
-            plejd.turnOn(deviceId, commandObj);
-          } else {
-            plejd.turnOff(deviceId, commandObj);
-          }
-        });
-
-        client.on('settingsChanged', (settings) => {
-          console.log(JSON.stringify(settings))
-          if (settings.module === 'mqtt') {
-            client.updateSettings(settings);
-          } else if (settings.module === 'ble') {
-            plejd.updateSettings(settings);
-          } else if (settings.module === 'api') {
-            plejdApi.updateSettings(settings);
-          }
-        });
-      });
-    });
+  client.on('settingsChanged', (settings) => {
+    // Don't log the payload itself; it may carry broker credentials.
+    console.log(`settingsChanged for module=${settings && settings.module}`);
+    if (settings.module === 'mqtt') {
+      client.updateSettings(settings);
+    } else if (settings.module === 'ble') {
+      plejd.updateSettings(settings);
+    } else if (settings.module === 'api') {
+      plejdApi.updateSettings(settings);
+    }
   });
 }
 
-main();
+// Without these the process stays alive but idle after a startup failure (bad
+// credentials, DNS blip), so docker's restart policy never kicks in.
+process.on('unhandledRejection', (err) => {
+  console.error('fatal: unhandled rejection:', err);
+  process.exit(1);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('fatal: uncaught exception:', err);
+  process.exit(1);
+});
+
+main().catch((err) => {
+  console.error('fatal: startup failed:', err);
+  process.exit(1);
+});

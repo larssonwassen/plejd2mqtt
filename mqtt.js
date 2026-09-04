@@ -5,7 +5,7 @@ const _ = require('lodash');
 const startTopic = 'homeassistant/status';
 
 // #region logging
-let debug = 'console';
+let debug = process.env.PLEJD_DEBUG ? 'console' : '';
 
 const getLogger = () => {
   const consoleLogger = msg => console.log('plejd-mqtt', msg);
@@ -84,20 +84,6 @@ const getDiscoveryPayload = device => {
   return payload
 };
 
-// const getSwitchPayload = device => ({
-//   name: device.room?.title ? `${device.room.title} ${device.name}` : device.name,
-//   state_topic: getStateTopic(device),
-//   command_topic: getCommandTopic(device),
-//   optimistic: false,
-//   device: {
-//     identifiers: device.serialNumber + '_' + device.id,
-//     manufacturer: 'Plejd',
-//     model: device.typeName,
-//     name: device.name,
-//     sw_version: device.version
-//   }
-// });
-
 // #endregion
 
 class MqttClient extends EventEmitter {
@@ -107,7 +93,6 @@ class MqttClient extends EventEmitter {
     this.mqttBroker = mqttBroker;
     this.username = username;
     this.password = password;
-    this.deviceMap = {};
     this.devices = [];
   }
 
@@ -143,10 +128,6 @@ class MqttClient extends EventEmitter {
       });
     });
 
-    this.client.on('close', () => {
-      self.reconnect();
-    });
-
     this.client.on('message', (topic, message) => {
       //const command = message.toString();
       const command = message.toString().substring(0, 1) === '{'
@@ -158,7 +139,7 @@ class MqttClient extends EventEmitter {
         setTimeout(() => self.emit('connected'), 2000);
       } else if (topic === getSettingsTopic()) {
         self.emit('settingsChanged', command);
-      } else if (_.includes(topic, 'set')) {
+      } else if (topic.endsWith('/set')) {
         const device = self.devices.find(x => getCommandTopic(x) === topic);
         self.emit('stateChanged', device, command);
       }
@@ -174,22 +155,24 @@ class MqttClient extends EventEmitter {
     }
   }
 
-  reconnect() {
-    this.client.reconnect();
-  }
-
   disconnect(callback) {
-    console.log("Disconnecting");
-    console.log(this.devices)
+    console.log('plejd-mqtt: disconnecting, marking ' + this.devices.length + ' device(s) offline.');
+
+    if (!this.client) {
+      callback();
+      return;
+    }
+
     this.devices.forEach((device) => {
-      console.log(device);
-      console.log(getAvailabilityTopic(device));
       this.client.publish(
         getAvailabilityTopic(device),
-        "offline"
+        'offline',
+        { retain: true }
       );
     });
-    this.client.end(callback);
+
+    // force=false, so queued availability messages are flushed before closing.
+    this.client.end(false, {}, callback);
   }
 
   discover(devices) {
@@ -204,13 +187,15 @@ class MqttClient extends EventEmitter {
       let payload = getDiscoveryPayload(device);
       console.log(`plejd-mqtt: discovered ${device.type} (${device.typeName}) named ${device.name} with PID ${device.id}.`);
 
-      self.deviceMap[device.id] = payload.unique_id;
-
       self.client.publish(
         getConfigPath(device),
-        JSON.stringify(payload)
+        JSON.stringify(payload),
+        { retain: true }
       );
-      setTimeout(() => self.client.publish(getAvailabilityTopic(device), 'online'), 2000);
+      setTimeout(
+        () => self.client.publish(getAvailabilityTopic(device), 'online', { retain: true }),
+        2000
+      );
     });
   }
 
@@ -233,10 +218,10 @@ class MqttClient extends EventEmitter {
     }
 
     logger(`Device ${deviceId} (${device.room?.title} ${device.name}) updateState: ${payload}`);
-    this.client.publish(getStateTopic(device), payload);
+    this.client.publish(getStateTopic(device), payload, { retain: true });
 
     if (deviceInitiated) {
-      this.client.publish(getAvailabilityTopic(device), 'online');
+      this.client.publish(getAvailabilityTopic(device), 'online', { retain: true });
     }
   }
 

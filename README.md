@@ -21,11 +21,15 @@ Parameter | Description
 `MQTT_BROKER` | MQTT broker URI. (default: `mqtt://localhost`)
 `MQTT_USERNAME` | MQTT broker username
 `MQTT_PASSWORD` | MQTT broker password
-`PLEJD_INCLUDE_ROOMS_AS_LIGHT` | (default `false`)
-`BLUETOOTH_TIMEOUT` | (default `2`)
-`BLUETOOTH_WAIT` | (default `400`)
+`BLUETOOTH_TIMEOUT` | Seconds to wait for BLE discovery/connect (default: `2`)
+`BLUETOOTH_WAIT` | Milliseconds between write-queue drains (default: `400`)
+`PLEJD_DEBUG` | Set to any non-empty value for verbose per-event logging. Off by default — when on, every state broadcast from the mesh is logged, which fills the container log quickly.
+`PLEJD_SITE_DUMP_PATH` | Debug only. Writes the raw Plejd site payload to this path. **The payload contains your mesh crypto key in plaintext** — leave unset unless you are debugging, and delete the file afterwards.
 
 The Plejd2MQTT container requires access to `/var/run/dbus` for bluetooth access.
+
+Note: `PLEJD_INCLUDE_ROOMS_AS_LIGHT` was documented by earlier versions but was
+never implemented — it is no longer read.
 
 
 ## Example docker-compose file:
@@ -39,7 +43,8 @@ services:
 
 
   plejd2mqtt:
-    image: thomasloven/plejd2mqtt
+    build: ./plejd2mqtt
+    restart: unless-stopped
     volumes:
       - /var/run/dbus:/var/run/dbus
     environment:
@@ -47,5 +52,18 @@ services:
       PLEJD_USERNAME: me@example.com
       PLEJD_PASSWORD: ${MY_PLEJD_PASSWORD}
       MQTT_BROKER: mqtt://mqtt
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 ```
+
+Set the `logging` options: this bridge logs every state broadcast from the mesh,
+and the default unbounded `json-file` driver will happily grow to hundreds of
+megabytes.
+
+## Requirements
+
+Node.js 20 or later (the container image is built on `node:24-alpine`).
