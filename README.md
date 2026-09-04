@@ -60,10 +60,6 @@ services:
 
 ```
 
-Note: state is published non-retained. This bridge can only learn device state
-from mesh broadcasts, so it has no authoritative state to publish at startup;
-retaining state would pin Home Assistant to a stale value.
-
 Set the `logging` options: this bridge logs every state broadcast from the mesh,
 and the default unbounded `json-file` driver will happily grow to hundreds of
 megabytes.
