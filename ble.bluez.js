@@ -292,11 +292,13 @@ class PlejdService extends EventEmitter {
 
   async authenticate() {
     console.log('authenticate()');
+    let authenticated = false;
     try {
       await this.characteristics.auth.WriteValue([0], {});
       const challenge = await this.characteristics.auth.ReadValue({});
       const response = this._createChallengeResponse(this.cryptoKey, Buffer.from(challenge));
       await this.characteristics.auth.WriteValue([...response], {});
+      authenticated = true;
     } catch (err) {
       console.log('plejd-ble: error: failed to authenticate: ' + err);
     }
@@ -309,6 +311,10 @@ class PlejdService extends EventEmitter {
     // for changes to lastData.
     this.characteristics.lastDataProperties.on('PropertiesChanged', this.onLastDataUpdated.bind(this));
     this.characteristics.lastData.StartNotify();
+
+    if (authenticated) {
+      this.emit('authenticated');
+    }
   }
 
   async write(data, retries = MAX_WRITE_RETRIES) {

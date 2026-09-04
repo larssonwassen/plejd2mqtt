@@ -64,6 +64,19 @@ Set the `logging` options: this bridge logs every state broadcast from the mesh,
 and the default unbounded `json-file` driver will happily grow to hundreds of
 megabytes.
 
+## Availability
+
+The bridge publishes its own status to `plejd/bridge/availability`, registered as
+the MQTT Last Will so the broker marks it `offline` even if the container is
+killed or the host loses power. It reports `online` only once BLE authentication
+has succeeded, and goes back to `offline` whenever the BLE link drops — a live
+MQTT connection alone does not mean the mesh is reachable.
+
+Entities declare both this topic and their own `.../availability` topic with
+`availability_mode: all`, so an entity is available only when the bridge and the
+device are both up. Nothing currently drives an individual device offline; that
+per-device topic is a hook for future use.
+
 ## Requirements
 
 Node.js 20 or later (the container image is built on `node:22-alpine`, the newest Node with 32-bit ARM (armv7) images).

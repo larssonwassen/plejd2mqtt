@@ -80,15 +80,23 @@ async function main() {
 
   plejd.on('connectFailed', () => {
     console.log('plejd-ble: were unable to connect, will retry connection in 10 seconds.');
+    client.setBridgeAvailable(false);
     setTimeout(() => {
       plejd.init();
     }, 10000);
+  });
+
+  // A live MQTT socket doesn't mean we can reach the mesh, so entity
+  // availability follows the BLE link rather than the broker connection.
+  plejd.on('pingFailed', () => {
+    client.setBridgeAvailable(false);
   });
 
   plejd.init();
 
   plejd.on('authenticated', () => {
     console.log('plejd: connected via bluetooth.');
+    client.setBridgeAvailable(true);
   });
 
   // subscribe to changes from Plejd

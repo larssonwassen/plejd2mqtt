@@ -29,6 +29,7 @@ const getConfigPath = (plug) => `${getPath(plug)}/config`;
 const getStateTopic = (device) => `${getPath(device)}/state`
 const getCommandTopic = (device) => `${getPath(device)}/set`
 const getAvailabilityTopic = (device) => `${getPath(device)}/availability`
+const getBridgeAvailabilityTopic = () => `plejd/bridge/availability`;
 const getSceneEventTopic = () => `plejd/event/scene`;
 const getSettingsTopic = () => `plejd/settings`;
 
@@ -47,9 +48,11 @@ const getDiscoveryPayload = device => {
       unique_id: `plejd.scene.${device.id}`,
       object_id: `plejd_scene_${device.id}`,
       command_topic: getCommandTopic(device),
-      availability: {
-        topic: getAvailabilityTopic(device),
-      },
+      availability: [
+        { topic: getBridgeAvailabilityTopic() },
+        { topic: getAvailabilityTopic(device) },
+      ],
+      availability_mode: 'all',
       optimistic: false,
     }
   }
@@ -61,9 +64,11 @@ const getDiscoveryPayload = device => {
     object_id: `plejd_${device.serialNumber}_${device.outputIndex}`,
     state_topic: getStateTopic(device),
     command_topic: getCommandTopic(device),
-    availability: {
-      topic: getAvailabilityTopic(device),
-    },
+    availability: [
+      { topic: getBridgeAvailabilityTopic() },
+      { topic: getAvailabilityTopic(device) },
+    ],
+    availability_mode: 'all',
     optimistic: false,
     device: {
       identifiers: device.serialNumber,
@@ -94,6 +99,9 @@ class MqttClient extends EventEmitter {
     this.username = username;
     this.password = password;
     this.devices = [];
+    // "Available" means we can actually reach the mesh, so this stays false
+    // until BLE authentication succeeds.
+    this.bridgeAvailable = false;
   }
 
   init() {
@@ -101,11 +109,21 @@ class MqttClient extends EventEmitter {
 
     this.client = mqtt.connect(this.mqttBroker, {
       username: this.username,
-      password: this.password
+      password: this.password,
+      // Published by the broker if we drop without a clean disconnect (crash,
+      // docker kill, power loss). A clean end() discards it, which is why
+      // disconnect() still publishes 'offline' explicitly.
+      will: {
+        topic: getBridgeAvailabilityTopic(),
+        payload: 'offline',
+        qos: 1,
+        retain: true,
+      },
     });
 
     this.client.on('connect', () => {
       logger('connected to MQTT.');
+      this.publishBridgeAvailability();
 
       this.client.subscribe(startTopic, (err) => {
         if (err) {
@@ -155,6 +173,26 @@ class MqttClient extends EventEmitter {
     }
   }
 
+  setBridgeAvailable(available) {
+    if (this.bridgeAvailable === available) {
+      return;
+    }
+    this.bridgeAvailable = available;
+    console.log('plejd-mqtt: bridge is ' + (available ? 'online' : 'offline'));
+    this.publishBridgeAvailability();
+  }
+
+  publishBridgeAvailability() {
+    if (!this.client) {
+      return;
+    }
+    this.client.publish(
+      getBridgeAvailabilityTopic(),
+      this.bridgeAvailable ? 'online' : 'offline',
+      { qos: 1, retain: true }
+    );
+  }
+
   disconnect(callback) {
     console.log('plejd-mqtt: disconnecting, marking ' + this.devices.length + ' device(s) offline.');
 
@@ -170,6 +208,9 @@ class MqttClient extends EventEmitter {
         { retain: true }
       );
     });
+
+    this.bridgeAvailable = false;
+    this.publishBridgeAvailability();
 
     // force=false, so queued availability messages are flushed before closing.
     this.client.end(false, {}, callback);
