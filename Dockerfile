@@ -1,4 +1,4 @@
-FROM node:24-alpine
+FROM node:22-alpine
 
 ENV LANG=C.UTF-8
 ENV NODE_ENV=production

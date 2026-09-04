@@ -66,4 +66,4 @@ megabytes.
 
 ## Requirements
 
-Node.js 20 or later (the container image is built on `node:24-alpine`).
+Node.js 20 or later (the container image is built on `node:22-alpine`, the newest Node with 32-bit ARM (armv7) images).
