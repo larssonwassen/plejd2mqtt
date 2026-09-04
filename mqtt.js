@@ -166,8 +166,7 @@ class MqttClient extends EventEmitter {
     this.devices.forEach((device) => {
       this.client.publish(
         getAvailabilityTopic(device),
-        'offline',
-        { retain: true }
+        'offline'
       );
     });
 
@@ -189,13 +188,9 @@ class MqttClient extends EventEmitter {
 
       self.client.publish(
         getConfigPath(device),
-        JSON.stringify(payload),
-        { retain: true }
+        JSON.stringify(payload)
       );
-      setTimeout(
-        () => self.client.publish(getAvailabilityTopic(device), 'online', { retain: true }),
-        2000
-      );
+      setTimeout(() => self.client.publish(getAvailabilityTopic(device), 'online'), 2000);
     });
   }
 
@@ -218,10 +213,10 @@ class MqttClient extends EventEmitter {
     }
 
     logger(`Device ${deviceId} (${device.room?.title} ${device.name}) updateState: ${payload}`);
-    this.client.publish(getStateTopic(device), payload, { retain: true });
+    this.client.publish(getStateTopic(device), payload);
 
     if (deviceInitiated) {
-      this.client.publish(getAvailabilityTopic(device), 'online', { retain: true });
+      this.client.publish(getAvailabilityTopic(device), 'online');
     }
   }
 
