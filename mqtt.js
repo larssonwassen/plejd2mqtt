@@ -81,10 +81,13 @@ const getDiscoveryPayload = device => {
   }
   if (device.type === 'switch') {
     payload.value_template = '{{ value_json.state }}'
+    payload.supported_color_modes = ['onoff']
   } else {
     payload.brightness_value_template = '{{ value_json.brightness }}'
     payload.state_value_template = '{{ value_json.state }}'
     payload.brightness = device.dimmable
+    // Required since HA 2025.3: lights must declare their color modes.
+    payload.supported_color_modes = [device.dimmable ? 'brightness' : 'onoff']
   }
   return payload
 };
