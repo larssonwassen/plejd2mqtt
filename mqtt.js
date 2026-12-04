@@ -80,8 +80,9 @@ const getDiscoveryPayload = device => {
     }
   }
   if (device.type === 'switch') {
-    payload.value_template = '{{ value_json.state }}'
-    payload.supported_color_modes = ['onoff']
+    // Switches publish a plain ON/OFF state (see updateState), which matches
+    // the MQTT switch defaults. No JSON schema or value_template.
+    delete payload.schema
   } else {
     payload.brightness_value_template = '{{ value_json.brightness }}'
     payload.state_value_template = '{{ value_json.state }}'
