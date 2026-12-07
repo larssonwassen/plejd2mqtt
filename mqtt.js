@@ -257,7 +257,14 @@ class MqttClient extends EventEmitter {
     if (device.type === 'switch') {
       payload = state;
     } else if (device.dimmable) {
-      payload = JSON.stringify({ state, brightness: data.brightness });
+      // Plejd reports its lowest dim level ("min" in the app) as brightness 0.
+      // HA's MQTT JSON light ignores brightness 0 and keeps the previous value,
+      // so an ON light at min would show a stale brightness. Report 1 instead.
+      let brightness = data.brightness;
+      if (state === 'ON' && brightness === 0) {
+        brightness = 1;
+      }
+      payload = JSON.stringify({ state, brightness });
     } else {
       payload = JSON.stringify({ state });
     }

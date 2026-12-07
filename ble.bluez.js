@@ -270,8 +270,11 @@ class PlejdService extends EventEmitter {
     if (command.brightness == null) {
       payload = this.createPayload(id, '0110009701');
     } else {
-      const hByte = (command.brightness << 8) & 0xFF00;
-      const lByte = (command.brightness & 0x00FF);
+      // HA brightness 1 is what we report for Plejd's min level (raw 0), so
+      // map it back to 0 to keep the round trip stable.
+      const brightness = command.brightness <= 1 ? 0 : command.brightness;
+      const hByte = (brightness << 8) & 0xFF00;
+      const lByte = (brightness & 0x00FF);
       payload = this.createPayload(id, '0110009801', (hByte | lByte) & 0xFFFF);
     }
     this.writeQueue.unshift(payload);
